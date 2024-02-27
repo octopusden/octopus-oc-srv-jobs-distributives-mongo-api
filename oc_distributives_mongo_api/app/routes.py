@@ -22,11 +22,23 @@ class DistributivesParentLoopError(Exception):
         """)
 
 def response(code, data):
+    """
+    Return JSON data response
+    :param int code: HTTP response code
+    :param data: dict or list to send as response content
+    """
+    if not isinstance(data, str):
+        data = json.dumps(data)
+
+    # content_type implements a response header 'Content-type: xxxx'
+    # mimetype is internal flask parameter not visible to requestor
+    # we need a header to be set exactly in many cases, especially for Rundeck
+    # see https://flask.palletsprojects.com/en/3.0.x/quickstart/#about-responses
     return Response(
         status=code,
-        mimetype="application/json",
-        response=data
-    )
+        content_type='application/json',
+        mimetype='application/json',
+        response=data)
 
 
 def _distr_search_params(parms):
@@ -242,7 +254,7 @@ def add_distributive():
         logging.error(f"Multiple found: {_citype}:{_version}:{_client}. Returning 409")
         return response(409, f"Already exists many times: {_citype}:{_version}:{_client}")
     except Exception as _e:
-        logging.error(f"Search error for {_citype}:{_version}:{_client}: {type(_e)}: {_e}. Returning 400")
+        logging.error(f"Search error for {_citype}:{_version}:{_client}: {type(_e)}: {_e}. Returning 400", exc_info=True)
         return response(400, f"Search error {_citype}:{_version}:{_client}: {type(_e)}: {_e}")
 
     _distr.timestamp = datetime.now()
@@ -269,7 +281,7 @@ def add_distributive():
         logging.error(f"Saving failed {_distr.to_json()}: {type(_e)}: {_e}. Returning 409")
         return response(409, f"Already exists: {_citype}:{_version}:{_client}, Error {type(_e)}: {_e}")
     except Exception as _e:
-        logging.error(f"Saving failed {_distr.to_json()}: {type(_e)}: {_e}. Returning 400")
+        logging.error(f"Saving failed {_distr.to_json()}: {type(_e)}: {_e}. Returning 400", exc_info=True)
         return response(400, f"Adding error {type(_e)}: {_e}")
 
     # now save a revision if our distributive was saved successfuly
@@ -332,7 +344,7 @@ def update_distributive():
         logging.error(f"Multiple found: {_search_params}. Returning 409")
         return response(409, f"Exists many times: {_search_params}")
     except Exception as _e:
-        logging.error(f"Search error: {_search_params}: {type(_e)}:{_e}. Returning 400")
+        logging.error(f"Search error: {_search_params}: {type(_e)}:{_e}. Returning 400", exc_info=True)
         return response(400, f"Search error: {_search_params}: {type(_e)}: {_e}")
 
     logging.debug(f"Found distributive: {_distr.to_json()}")
@@ -428,7 +440,7 @@ def update_distributive():
         _revision.save()
         logging.debug(f"Revision saved: {_revision.revision}")
 
-    logging.debug("Changes saved. Returning 201")
+    logging.debug("Changes saved. Returning 201")   
     return response(201, _distr.to_json())
 
 @mongo_api.route('/delete_distributive', methods=['DELETE'])
@@ -472,7 +484,7 @@ def delete_distributive():
         logging.error(f"Multiple found: {_search_params}. Returning 409")
         return response(409, f"Exists many times: {_search_params}")
     except Exception as _e:
-        logging.error(f"Search error for {_serach_params}: {type(_e)}: {_e}. Returning 400")
+        logging.error(f"Search error for {_serach_params}: {type(_e)}: {_e}. Returning 400", exc_info=True)
         return response(400, f"Search error: {_search_params}: {type(_e)}: {_e}")
 
     # if we have 'path' as argument - perform full deletion if the path is last only
@@ -546,7 +558,7 @@ def get_distributive_revisions():
         logging.error(f"Multiple found: {_search_params}. Returning 409")
         return response(409, f"Exists many times: {_search_params}")
     except Exception as _e:
-        logging.error(f"Search error: {_search_params}: {type(_e)}: {_e}. Returning 400")
+        logging.error(f"Search error: {_search_params}: {type(_e)}: {_e}. Returning 400", exc_info=True)
         return response(400, f"Search error: {_search_params}: {type(_e)}: {_e}")
 
     _revisions = DistributivesRevisions.objects(revision_of=_distr).order_by('-timestamp')
@@ -565,7 +577,7 @@ def get_versions_by_citype():
     No sorting applied, it is a task of a requestor
     """
     if not request.json:
-         return response(400, "'citype' is mandatory")
+        return response(400, "'citype' is mandatory")
 
     _citype = request.json.get("citype")
     _artifact_deliverable = request.json.get("artifact_deliverable")
@@ -576,7 +588,7 @@ def get_versions_by_citype():
     _search_params = {}
 
     if not _citype:
-         return response(400, "'citype' is mandatory")
+        return response(400, "'citype' is mandatory")
 
     _search_params["citype"] = _citype
 
@@ -597,6 +609,35 @@ def get_versions_by_citype():
 
     _versions_list = Distributives.objects(**_search_params).distinct(field="version")
     return response(200, json.dumps(_versions_list))
+
+def _check_artifact_deliverable(distr, distr_top=None):
+    """
+    Check if artifact is deliverable recursively
+    :param Distributives distr:
+    :param Distributives.oid distr_top: objectId of a distributive started for
+    :return bool:
+    """
+
+    if not distr.parent:
+        # returning the value itself if no parents specified
+        return distr.artifact_deliverable
+
+    if not distr.artifact_deliverable:
+        # delivery is disabled for sure
+        return False
+
+    if not distr_top:
+        distr_top = distr
+
+    # check all parents are deliverable recursively
+    for _parent in distr.parent:
+        if distr_top.pk == _parent.pk:
+            raise DistributivesParentLoopError(_parent, distr_top)
+
+        if not _check_artifact_deliverable(_parent, distr_top):
+            return False
+
+    return True
 
 @mongo_api.route('/artifact_deliverable', methods=['GET'])
 def check_artifact_deliverable():
@@ -622,13 +663,14 @@ def check_artifact_deliverable():
 
     try:
         _distr = Distributives.objects.get(**_search_params)
+        _result = _check_artifact_deliverable(_distr)
     except (DoesNotExist, MultipleObjectsReturned):
         return response(200, json.dumps([True]))
     except Exception as _e:
-        logging.error(f"Search error: {_search_params}: {type(_e)}: {_e}. Returning 400")
+        logging.error(f"Search error: {_search_params}: {type(_e)}: {_e}. Returning 400", exc_info=True)
         return response(400, f"Search error: {_search_params}: {type(_e)}: {_e}")
 
-    return response(200, json.dumps([all(list(map(lambda x: x.artifact_deliverable, [_distr] + _distr.parent)))]))
+    return response(200, json.dumps([_result]))
 
 @mongo_api.route('/versions_by_citype/<path:_version_state>', methods=['GET'])
 def versions_by_citype(_version_state=None):
@@ -690,3 +732,49 @@ def versions_by_citype(_version_state=None):
 
     return_json = {"values": out_values }
     return response(return_response_status, json.dumps(return_json))
+
+@mongo_api.route('/rundeck/versions_by_citype', methods=['GET'])
+def rundeck__versions_by_citype():
+    """
+    Get versions list for Rundeck drop-down windows
+    1. JSON header (see 'response' function)
+    2. JSON list
+    3. Empty value should always be the first one
+    4. No 404-error on empty list
+    5. Sorted
+    """
+    _search_params = request.args.to_dict(flat=True)
+
+    # adjust "artifact_deliverable" value since may be parsed as string
+    _artifact_deliverable = _search_params.get("artifact_deliverable")
+
+    if isinstance(_artifact_deliverable, str):
+        _artifact_deliverable = _artifact_deliverable.lower in ["yes", "true"]
+    elif not isinstance(_artifact_deliverable, bool):
+        _artifact_deliverable = None
+
+    if not isinstance(_artifact_deliverable, bool) and "artifact_deliverable" in _search_params.keys():
+        del _search_params["artifact_deliverable"]
+    else:
+        _search_params["artifact_deliverable"] = _artifact_deliverable
+
+    #return actual distributives only
+    _search_params["is_actual"] = True
+    
+    try:
+        _distrs = Distributives.objects(**_search_params).all()
+
+        if _artifact_deliverable is not None:
+            _distrs = list(filter(lambda _x: _check_artifact_deliverable(_x) == _artifact_deliverable, _distrs))
+
+        _distrs = list(map(lambda _x: _x.version, _distrs))
+        _distrs = list(set(_distrs))
+        _distrs.sort(key=lambda _x: version.parse(_x.replace('-','.')))
+    except Exception as _e:
+        logging.error(f"Search error: {_search_params}: {type(_e)}: {_e}. Returning 400", exc_info=True)
+        return response(400, f"Search error: {_search_params}: {type(_e)}: {_e}")
+
+    # Empty value is a legal one in Rundeck drop-down, insert it at the beginning
+    _distrs.insert(0, "")
+
+    return response(200, _distrs)
