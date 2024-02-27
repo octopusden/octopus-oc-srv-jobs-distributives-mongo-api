@@ -12,6 +12,7 @@ import os
 import random
 import posixpath
 from copy import deepcopy
+from packaging import version
 
 # trick for disabling logger output
 import logging
@@ -2516,5 +2517,77 @@ class MongoAPITest(unittest.TestCase):
         _response = self.test_client.get(posixpath.join(posixpath.sep, "artifact_deliverable"), json=
                 {"checksum": _child.get("checksum")})
         self.assertFalse(_response.json.pop())
+
+    def __rundeck_prepare_expected_values(self, distrs):
+        """
+        make versions for Rundeck endpoint responses
+        """
+        distrs = deepcopy(distrs)
+        # NOTE: not using 'get' method from dict since we want an error raising on key absence
+        distrs = list(map(lambda _x: _x["version"], distrs))
+        distrs.sort(key=lambda _x: version.parse(_x.replace("-", ".")))
+        distrs.insert(0, "")
+        return distrs
+
+    def test_versions_by_citype_rundeck(self):
+        _flat_distr_deliverable = self._make_distr_json(7)
+        _flat_distr_deliverable["artifact_deliverable"] = True
+
+        _flat_distr_undeliverable = self._make_distr_json(6)
+        _flat_distr_undeliverable["artifact_deliverable"] = False
+
+        _client_distr_deliverable = self._make_distr_json(5, client="TEST_CLIENT")
+        _client_distr_deliverable["artifact_deliverable"] = True
+        _client_distr_deliverable["parent"] = [
+                dict((_key, _flat_distr_deliverable.get(_key)) for _key in [
+                    "citype", "version", "client"] if _key in _flat_distr_deliverable)]
+
+        _client_distr_undeliverable_parent = self._make_distr_json(4, client="TEST_CLIENT")
+        _client_distr_undeliverable_parent["artifact_deliverable"] = True
+        _client_distr_undeliverable_parent["parent"] = [
+                dict((_key, _flat_distr_undeliverable.get(_key)) for _key in [
+                    "citype", "version", "client"] if _key in _flat_distr_undeliverable)]
+
+        _client_distr_undeliverable = self._make_distr_json(3, client="TEST_CLIENT")
+        _client_distr_undeliverable["artifact_deliverable"] = False
+        _client_distr_undeliverable["parent"] = [ 
+                dict((_key, _flat_distr_deliverable.get(_key)) for _key in [
+                    "citype", "version", "client"] if _key in _flat_distr_deliverable)]
+
+        _client_distr_undeliverable_twoparents = self._make_distr_json(2, client="TEST_CLIENT")
+        _client_distr_undeliverable_twoparents["artifact_deliverable"] = True
+        _client_distr_undeliverable_twoparents["parent"] = [ 
+                dict((_key, _flat_distr_deliverable.get(_key)) for _key in [
+                    "citype", "version", "client"] if _key in _flat_distr_deliverable),
+                dict((_key, _flat_distr_undeliverable.get(_key)) for _key in [
+                    "citype", "version", "client"] if _key in _flat_distr_undeliverable)]
+
+        _all_distrs = [_flat_distr_deliverable, _flat_distr_undeliverable,
+                       _client_distr_deliverable, _client_distr_undeliverable,
+                       _client_distr_undeliverable_parent, _client_distr_undeliverable_twoparents]
+        _deliverable_distrs = [_flat_distr_deliverable, _client_distr_deliverable]
+        _undeliverable_distrs = [_flat_distr_undeliverable, _client_distr_undeliverable,
+                                 _client_distr_undeliverable_parent, _client_distr_undeliverable_twoparents]
+
+        for _distr in _all_distrs:
+            self._add_verify_distr(_distr)
+
+        ## make calls:
+        _url = posixpath.join("rundeck", "versions_by_citype")
+
+        # all versions
+        # deliverable only
+        # undeliverable only
+        # nonexistent type
+
+        for _query_string, _expected_distrs in [
+                ({"citype": "TSTDSTR"}, _all_distrs),
+                ({"citype": "TSTDSTR", "artifact_deliverable": True}, _deliverable_distrs),
+                ({"citype": "TSTDSTR", "artifact_deliverable": False}, _undeliverable_distrs),
+                ({"citype": "ABSENTDSTR"}, list())]:
+            _response = self.test_client.get(_url, query_string=_query_string)
+            self.assertEqual(_response.status_code, 200)
+            self.assertIsInstance(_response.json, list)
+            self.assertListEqual(_response.json, self.__rundeck_prepare_expected_values(_expected_distrs))
 
 

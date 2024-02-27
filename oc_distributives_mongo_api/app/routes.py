@@ -746,17 +746,16 @@ def rundeck__versions_by_citype():
     _search_params = request.args.to_dict(flat=True)
 
     # adjust "artifact_deliverable" value since may be parsed as string
+    # we should see deliverability of parents, so it must be excluded from search parameters
     _artifact_deliverable = _search_params.get("artifact_deliverable")
 
     if isinstance(_artifact_deliverable, str):
-        _artifact_deliverable = _artifact_deliverable.lower in ["yes", "true"]
+        _artifact_deliverable = _artifact_deliverable.lower() in ["yes", "true"]
     elif not isinstance(_artifact_deliverable, bool):
         _artifact_deliverable = None
 
-    if not isinstance(_artifact_deliverable, bool) and "artifact_deliverable" in _search_params.keys():
+    if "artifact_deliverable" in _search_params.keys():
         del _search_params["artifact_deliverable"]
-    else:
-        _search_params["artifact_deliverable"] = _artifact_deliverable
 
     #return actual distributives only
     _search_params["is_actual"] = True
