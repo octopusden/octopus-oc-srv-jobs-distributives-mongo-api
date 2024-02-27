@@ -440,7 +440,7 @@ def update_distributive():
         _revision.save()
         logging.debug(f"Revision saved: {_revision.revision}")
 
-    logging.debug("Changes saved. Returning 201")   
+    logging.debug("Changes saved. Returning 201")
     return response(201, _distr.to_json())
 
 @mongo_api.route('/delete_distributive', methods=['DELETE'])
