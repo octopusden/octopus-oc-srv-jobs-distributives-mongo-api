@@ -12,7 +12,7 @@ jobs:
     secrets: inherit
 
   build-push-docker-image:
-    uses: octopusden/octopus-base/.github/workflows/common-docker-build-deploy.yml@main
+    uses: octopusden/octopus-base/.github/workflows/common-docker-build-deploy.yml@v3.7.1
     with:
       tags: |
         ghcr.io/${{ github.repository }}:${{ github.ref_name }}
